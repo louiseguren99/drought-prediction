@@ -109,6 +109,8 @@ tests/test_features.py checks that src/features.py has no data leakage, using sm
 
 ## Pipeline
 
+![Pipeline diagram](docs/pipeline.png)
+
 1. **Weekly aggregation** (`src/data.py`): daily weather is grouped into USDM weeks (each week ends on the day the drought score is valid). Precipitation is summed, other variables averaged, max/min kept for extremes.
 2. **Features** (`src/features.py`): current and lagged drought scores, 4/8/12/26-week rolling precipitation and temperature, seasonality, static soil data.
 3. **Target**: drought score `horizon` weeks later, rounded to 6 classes (None, D0–D4).
@@ -136,4 +138,8 @@ api/
 tests/
 ├── test_features.py   # leakage tests for features
 └── test_api.py        # tests of the API
+docs/
+├── pipeline.png       # pipeline diagram
+├── pipeline.svg       # editable source of the diagram
+└── make_pipeline.py   # regenerates the diagram
 ```
