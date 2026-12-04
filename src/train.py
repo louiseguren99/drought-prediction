@@ -1,3 +1,4 @@
+
 """Train and compare models for drought forecasting.
 
 Example (from the project root):
