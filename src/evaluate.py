@@ -50,3 +50,4 @@ def plot_confusion_matrix(y_true, y_pred, title: str, path: Path) -> None:
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
+#linea test
