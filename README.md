@@ -48,14 +48,14 @@ python -m src.train --max-counties 0 --horizon 1
 python -m src.train --max-counties 300 --horizon 1 --evaluate-test
 ```
 
-### Models B (gradient boosting + HMMs)
+### Models B (gradient boosting + HMMs + logistic regression + random forest)
 
 ```bash
 python -m src.model_b --max-counties 300 --horizon 1
 python -m src.model_b --max-counties 300 --horizon 4 --evaluate-test
 ```
 
-Saves `gb_tuned_h<h>`, `unsupervised_hmm_h<h>` and `supervised_hmm_h<h>` to `models/`, and results to `reports/models_b_*.csv`.
+Saves `gb_tuned_h<h>`, `unsupervised_hmm_h<h>`, `supervised_hmm_h<h>`, `logistic_regression<h>` and `random_forest<h>`to `models/`, and results to `reports/models_b_*.csv`.
 
 ### Shared evaluation
 
@@ -149,7 +149,7 @@ src/
 ├── evaluate.py       # metrics, baseline, plots, per-class/transition diagnostics,
 │                     # feature importance, bias audit, crop yield link (CLI)
 ├── train.py          # train/compare baseline models (CLI)
-├── model_b.py        # models B: tuned gradient boosting + unsupervised/supervised HMMs (CLI)
+├── model_b.py        # models B: tuned gradient boosting + unsupervised/supervised HMMs + logistic regression + random forest (CLI)
 └── download_nass.py  # downloads USDA NASS crop yields to data/raw/nass/
 notebooks/        # EDA and analysis
 api/
