@@ -1,10 +1,13 @@
 """(Models B): Persistence, Tuned Gradient Boosting, Unsupervised HMM & Supervised HMM.
 
-Trains and compares four drought-forecasting approaches across a chosen forecast horizon (h weeks):
+Trains and compares six drought-forecasting approaches across a chosen forecast horizon (h weeks):
   1. Persistence Baseline: assumes drought severity stays unchanged from week t to t+h.
-  2. Tuned Histogram Gradient Boosting: tree-based tabular classifier tuned via randomized search.
-  3. Unsupervised Gaussian HMM: learns hidden weather/drought states without labels, then maps states to classes.
-  4. Supervised Class-Conditional HMM: trains one HMM per drought class (0..5) on 4-week lookback windows.
+  2. Logistic Regression: standardized linear baseline with balanced class weights.
+  3. Random Forest: bagged ensemble of decision trees with balanced subsample weights.
+  4. Tuned Histogram Gradient Boosting: tree-based tabular classifier tuned via randomized search.
+  5. Unsupervised Gaussian HMM: learns hidden weather/drought states without labels, then maps states to classes.
+  6. Supervised Class-Conditional HMM: trains one HMM per drought class (0..5) on 4-week lookback windows.
+  
 
 Example usage:
     python -m src.model_b --max-counties 300 --horizon 1
@@ -21,8 +24,11 @@ import joblib
 import numpy as np
 import pandas as pd
 from hmmlearn.hmm import GaussianHMM
-from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import ParameterSampler
+from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from src.config import FIGURES_DIR, MODELS_DIR, RAW_DIR, REPORTS_DIR, SEED
@@ -34,6 +40,13 @@ from src.features import add_features, get_feature_columns
 # (HMMs work best on low-dimensional continuous trajectories rather than all 87 tabular features)
 UNSUP_HMM_FEATURES = ["score", "PRECTOT", "T2M", "QV2M"]
 SUP_HMM_FEATURES = ["score", "score_change_1w", "PRECTOT_sum_4w", "T2M_mean_4w", "QV2M"]
+ALL_MODEL_KEYS = [
+    "logistic_regression",
+    "random_forest",
+    "gb_tuned",
+    "unsupervised_hmm",
+    "supervised_hmm",
+]
 
 # Unsupervised Hidden Markov Model (Single 8-state HMM)
 class DroughtHMM:
@@ -217,7 +230,28 @@ class SupervisedClassHMM:
         return logsumexp(log_alpha, axis=1)
 
 
-# Gradient Boosting Validation Tuning
+# Tabular Models (Logistic Regression, Random Forest & GB Tuning)
+def get_baseline_tabular_models(seed: int = SEED) -> dict:
+    """Standard tabular models imported from train.py for direct comparison."""
+    return {
+        "logistic_regression": make_pipeline(
+            SimpleImputer(strategy="median"),
+            StandardScaler(),
+            LogisticRegression(max_iter=2000, class_weight="balanced", random_state=seed),
+        ),
+        "random_forest": make_pipeline(
+            SimpleImputer(strategy="median"),
+            RandomForestClassifier(
+                n_estimators=200,
+                min_samples_leaf=5,
+                class_weight="balanced_subsample",
+                n_jobs=-1,
+                random_state=seed,
+            ),
+        ),
+    }
+
+
 def tune_gradient_boosting(
     X_train: pd.DataFrame,
     y_train: np.ndarray,
@@ -262,17 +296,20 @@ def tune_gradient_boosting(
 
     return best_model, best_params, pd.DataFrame(logs)
 
-
 # Main loop
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--max-counties", type=int, default=300, help="0 for all 3,109 counties")
     parser.add_argument("--horizon", type=int, default=1, help="weeks ahead to forecast")
+    parser.add_argument("--models", nargs="+", choices=ALL_MODEL_KEYS, default=ALL_MODEL_KEYS,
+                        help="subset of models to train (default: all)")
     parser.add_argument("--n-iter", type=int, default=8, help="GB tuning trials")
     parser.add_argument("--hmm-states", type=int, default=8, help="states for unsupervised HMM")
     parser.add_argument("--sup-hmm-states", type=int, default=3, help="states per class for supervised HMM")
     parser.add_argument("--evaluate-test", action="store_true", help="score test set once at the end")
     args = parser.parse_args()
+
+    selected = set(args.models)
 
     # Load daily weather + static soil data, aggregate to weekly, and engineer 87 causal features
     max_counties = None if args.max_counties == 0 else args.max_counties
@@ -290,85 +327,111 @@ def main() -> None:
     X_val, y_val = val[features], val["y"].to_numpy()
 
     print(f"Train={len(train):,} | Val={len(val):,} | Features={len(features)} | Horizon={args.horizon}w")
+    print(f"Training subset: {sorted(selected)}")
+
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
 
     # Model 1: Persistence Baseline (predicts y_{t+h} = y_t)
     val_base = persistence_predict(X_val)
     results = [{"model": "persistence_baseline", **compute_metrics(y_val, val_base)}]
+    fitted_tabular = {}
+    fitted_hmms = {}
 
-    # Model 2: Tuned Gradient Boosting
-    print("\nTuning Gradient Boosting...")
-    best_gb, best_gb_params, tuning_df = tune_gradient_boosting(
-        X_train, y_train, X_val, y_val, n_iter=args.n_iter
-    )
-    val_gb = best_gb.predict(X_val)
-    gb_name = f"gb_tuned_h{args.horizon}"
-    results.append({"model": gb_name, **compute_metrics(y_val, val_gb)})
-    plot_confusion_matrix(
-        y_val, val_gb, f"Tuned Gradient Boosting (h={args.horizon})",
-        FIGURES_DIR / f"cm_{gb_name}.png",
-    )
+    # Models 2 & 3: Logistic Regression and Random Forest
+    for base_name, model in get_baseline_tabular_models(SEED).items():
+        if base_name not in selected:
+            continue
+        model_name = f"{base_name}_h{args.horizon}"
+        print(f"\nTraining {model_name}...")
+        start = time.perf_counter()
+        model.fit(X_train, y_train)
+        print(f"  Finished in {round(time.perf_counter() - start, 2)}s")
 
-    # Model 3: Unsupervised Gaussian HMM
-    print(f"\nTraining Unsupervised Gaussian HMM ({args.hmm_states} states)...")
-    unsup_hmm = DroughtHMM(n_states=args.hmm_states, seed=SEED).fit(train)
-    val_unsup = unsup_hmm.predict(val)
-    unsup_name = f"unsupervised_hmm_h{args.horizon}"
-    results.append({"model": unsup_name, **compute_metrics(y_val, val_unsup)})
-    plot_confusion_matrix(
-        y_val, val_unsup, f"Unsupervised HMM (h={args.horizon})",
-        FIGURES_DIR / f"cm_{unsup_name}.png",
-    )
+        val_pred = model.predict(X_val)
+        results.append({"model": model_name, **compute_metrics(y_val, val_pred)})
+        fitted_tabular[model_name] = model
+        plot_confusion_matrix(
+            y_val, val_pred, f"{base_name.replace('_', ' ').title()} (h={args.horizon})",
+            FIGURES_DIR / f"cm_{model_name}.png",
+        )
+        joblib.dump(
+            {"model": model, "features": features, "horizon": args.horizon, "name": model_name},
+            MODELS_DIR / f"{model_name}.joblib",
+        )
 
-    # Model 4: Supervised Class-Conditional HMM
-    print(f"\nTraining Supervised Class-Conditional HMM ({args.sup_hmm_states} states/class)...")
-    sup_hmm = SupervisedClassHMM(n_states=args.sup_hmm_states, seq_len=4, prior_weight=0.5, seed=SEED).fit(train)
-    val_sup = sup_hmm.predict(val)
-    sup_name = f"supervised_hmm_h{args.horizon}"
-    results.append({"model": sup_name, **compute_metrics(y_val, val_sup)})
-    plot_confusion_matrix(
-        y_val, val_sup, f"Supervised Class HMM (h={args.horizon})",
-        FIGURES_DIR / f"cm_{sup_name}.png",
-    )
+    # Model 4: Tuned Gradient Boosting
+    if "gb_tuned" in selected:
+        print("\nTuning Gradient Boosting...")
+        best_gb, best_gb_params, tuning_df = tune_gradient_boosting(
+            X_train, y_train, X_val, y_val, n_iter=args.n_iter
+        )
+        val_gb = best_gb.predict(X_val)
+        gb_name = f"gb_tuned_h{args.horizon}"
+        results.append({"model": gb_name, **compute_metrics(y_val, val_gb)})
+        fitted_tabular[gb_name] = best_gb
+        plot_confusion_matrix(
+            y_val, val_gb, f"Tuned Gradient Boosting (h={args.horizon})",
+            FIGURES_DIR / f"cm_{gb_name}.png",
+        )
+        tuning_df.to_csv(REPORTS_DIR / f"models_b_gb_trials_h{args.horizon}.csv", index=False)
+        joblib.dump(
+            {"model": best_gb, "features": features, "horizon": args.horizon, "name": gb_name, "params": best_gb_params},
+            MODELS_DIR / f"{gb_name}.joblib",
+        )
+        with open(MODELS_DIR / f"{gb_name}_config.json", "w") as f:
+            json.dump({"name": gb_name, "horizon": args.horizon, "best_params": best_gb_params}, f, indent=2)
 
-    # Save validation metrics, tuning trial logs, and trained model artifacts
-    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    # Model 5: Unsupervised Gaussian HMM
+    if "unsupervised_hmm" in selected:
+        print(f"\nTraining Unsupervised Gaussian HMM ({args.hmm_states} states)...")
+        unsup_hmm = DroughtHMM(n_states=args.hmm_states, seed=SEED).fit(train)
+        val_unsup = unsup_hmm.predict(val)
+        unsup_name = f"unsupervised_hmm_h{args.horizon}"
+        results.append({"model": unsup_name, **compute_metrics(y_val, val_unsup)})
+        fitted_hmms[unsup_name] = unsup_hmm
+        plot_confusion_matrix(
+            y_val, val_unsup, f"Unsupervised HMM (h={args.horizon})",
+            FIGURES_DIR / f"cm_{unsup_name}.png",
+        )
+        joblib.dump(unsup_hmm, MODELS_DIR / f"{unsup_name}.joblib")
 
+    # Model 6: Supervised Class-Conditional HMM
+    if "supervised_hmm" in selected:
+        print(f"\nTraining Supervised Class-Conditional HMM ({args.sup_hmm_states} states/class)...")
+        sup_hmm = SupervisedClassHMM(n_states=args.sup_hmm_states, seq_len=4, prior_weight=0.5, seed=SEED).fit(train)
+        val_sup = sup_hmm.predict(val)
+        sup_name = f"supervised_hmm_h{args.horizon}"
+        results.append({"model": sup_name, **compute_metrics(y_val, val_sup)})
+        fitted_hmms[sup_name] = sup_hmm
+        plot_confusion_matrix(
+            y_val, val_sup, f"Supervised Class HMM (h={args.horizon})",
+            FIGURES_DIR / f"cm_{sup_name}.png",
+        )
+        joblib.dump(sup_hmm, MODELS_DIR / f"{sup_name}.joblib")
+
+    # Print validation results for the trained subset (only overwrite full CSV when all models are run)
     table = pd.DataFrame(results).sort_values("macro_f1", ascending=False)
     print("\nValidation Results:")
     print(table.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
+    if selected == set(ALL_MODEL_KEYS):
+        table.to_csv(REPORTS_DIR / f"models_b_val_h{args.horizon}.csv", index=False)
 
-    table.to_csv(REPORTS_DIR / f"models_b_val_h{args.horizon}.csv", index=False)
-    tuning_df.to_csv(REPORTS_DIR / f"models_b_gb_trials_h{args.horizon}.csv", index=False)
-
-    joblib.dump(
-        {
-            "model": best_gb,
-            "features": features,
-            "horizon": args.horizon,
-            "name": gb_name,
-            "params": best_gb_params,
-        },
-        MODELS_DIR / f"{gb_name}.joblib",
-    )
-    joblib.dump(unsup_hmm, MODELS_DIR / f"{unsup_name}.joblib")
-    joblib.dump(sup_hmm, MODELS_DIR / f"{sup_name}.joblib")
-
-    with open(MODELS_DIR / f"{gb_name}_config.json", "w") as f:
-        json.dump({"name": gb_name, "horizon": args.horizon, "best_params": best_gb_params}, f, indent=2)
-
-    # Optionally evaluate all four locked models on the held-out 2019-2020 test split
+    # Optionally evaluate trained models on the held-out 2019-2020 test split
     if args.evaluate_test:
         X_test, y_test = test[features], test["y"].to_numpy()
-        test_results = pd.DataFrame([
+        test_rows = [
             {"model": "persistence_baseline", **compute_metrics(y_test, persistence_predict(X_test))},
-            {"model": gb_name, **compute_metrics(y_test, best_gb.predict(X_test))},
-            {"model": unsup_name, **compute_metrics(y_test, unsup_hmm.predict(test))},
-            {"model": sup_name, **compute_metrics(y_test, sup_hmm.predict(test))},
-        ])
+        ]
+        for model_name, model in fitted_tabular.items():
+            test_rows.append({"model": model_name, **compute_metrics(y_test, model.predict(X_test))})
+        for model_name, hmm_model in fitted_hmms.items():
+            test_rows.append({"model": model_name, **compute_metrics(y_test, hmm_model.predict(test))})
+        test_results = pd.DataFrame(test_rows).sort_values("macro_f1", ascending=False)
         print("\nTest Results:")
         print(test_results.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
-        test_results.to_csv(REPORTS_DIR / f"models_b_test_h{args.horizon}.csv", index=False)
+        if selected == set(ALL_MODEL_KEYS):
+            test_results.to_csv(REPORTS_DIR / f"models_b_test_h{args.horizon}.csv", index=False)
 
 
 if __name__ == "__main__":
