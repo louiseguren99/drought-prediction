@@ -48,6 +48,26 @@ python -m src.train --max-counties 0 --horizon 1
 python -m src.train --max-counties 300 --horizon 1 --evaluate-test
 ```
 
+### Models B (gradient boosting + HMMs)
+
+```bash
+python -m src.model_b --max-counties 300 --horizon 1
+python -m src.model_b --max-counties 300 --horizon 4 --evaluate-test
+```
+
+Saves `gb_tuned_h<h>`, `unsupervised_hmm_h<h>` and `supervised_hmm_h<h>` to `models/`, and results to `reports/models_b_*.csv`.
+
+### Shared evaluation
+
+Evaluates every saved model in `models/` for a given horizon, together with the persistence baseline:
+
+```bash
+python -m src.evaluate --max-counties 300 --horizon 1
+python -m src.evaluate --max-counties 300 --horizon 1 --split test
+```
+
+Writes `reports/eval_*.csv` (summary, per-class, bias audit, feature importance, crop yield link) and `reports/figures/eval_*.png`.
+
 The first run reads the raw CSV files and caches weekly data in `data/processed/`; later runs with the same county selection are fast. Outputs:
 
 - `reports/validation_results_h<horizon>.csv`: metrics for every model
@@ -123,11 +143,14 @@ Splits are by time, as provided by the dataset. Features use only past data, and
 
 ```
 src/
-├── config.py     # paths, column names, constants
-├── data.py       # loading + weekly aggregation
-├── features.py   # feature engineering + target
-├── evaluate.py   # metrics, baseline, plots
-└── train.py      # train/compare models (CLI)
+├── config.py         # paths, column names, constants
+├── data.py           # loading + weekly aggregation
+├── features.py       # feature engineering + target
+├── evaluate.py       # metrics, baseline, plots, per-class/transition diagnostics,
+│                     # feature importance, bias audit, crop yield link (CLI)
+├── train.py          # train/compare baseline models (CLI)
+├── model_b.py        # models B: tuned gradient boosting + unsupervised/supervised HMMs (CLI)
+└── download_nass.py  # downloads USDA NASS crop yields to data/raw/nass/
 notebooks/        # EDA and analysis
 api/
 ├── app.py             # FastAPI app (/health, /features, /predict)
