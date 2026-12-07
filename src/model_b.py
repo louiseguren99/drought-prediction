@@ -252,6 +252,90 @@ def get_baseline_tabular_models(seed: int = SEED) -> dict:
     }
 
 
+def tune_logistic_regression(
+    X_train, y_train, X_val, y_val, seed=SEED
+):
+    param_grid = {
+        "logisticregression__C": [0.1, 1, 10],
+    }
+
+    best_model = None
+    best_params = None
+    best_f1 = -1
+    logs = []
+
+    for c in param_grid["logisticregression__C"]:
+        model = make_pipeline(
+            SimpleImputer(strategy="median"),
+            StandardScaler(),
+            LogisticRegression(
+                C=c,
+                max_iter=2000,
+                class_weight="balanced",
+                random_state=seed
+            )
+        )
+
+        model.fit(X_train, y_train)
+        predictions = model.predict(X_val)
+        metrics = compute_metrics(y_val, predictions)
+
+        logs.append({"C": c, **metrics})
+
+        print(f"LR C={c}: Macro F1={metrics['macro_f1']:.4f}")
+
+        if metrics["macro_f1"] > best_f1:
+            best_f1 = metrics["macro_f1"]
+            best_model = model
+            best_params = {"C": c}
+
+    return best_model, best_params, pd.DataFrame(logs)
+
+
+def tune_random_forest(
+    X_train, y_train, X_val, y_val, seed=SEED
+):
+    param_grid = [
+        {"n_estimators": 100, "max_depth": None, "min_samples_leaf": 2},
+        {"n_estimators": 100, "max_depth": 15, "min_samples_leaf": 5},
+        {"n_estimators": 200, "max_depth": None, "min_samples_leaf": 5},
+        {"n_estimators": 200, "max_depth": 15, "min_samples_leaf": 2},
+    ]
+
+    best_model = None
+    best_params = None
+    best_f1 = -1
+    logs = []
+
+    for params in param_grid:
+        model = make_pipeline(
+            SimpleImputer(strategy="median"),
+            RandomForestClassifier(
+                **params,
+                class_weight="balanced_subsample",
+                n_jobs=-1,
+                random_state=seed
+            )
+        )
+
+        model.fit(X_train, y_train)
+        predictions = model.predict(X_val)
+        metrics = compute_metrics(y_val, predictions)
+
+        logs.append({**params, **metrics})
+
+        print(
+            f"RF {params}: Macro F1={metrics['macro_f1']:.4f}"
+        )
+
+        if metrics["macro_f1"] > best_f1:
+            best_f1 = metrics["macro_f1"]
+            best_model = model
+            best_params = params
+
+    return best_model, best_params, pd.DataFrame(logs)
+
+
 def tune_gradient_boosting(
     X_train: pd.DataFrame,
     y_train: np.ndarray,
@@ -338,27 +422,65 @@ def main() -> None:
     fitted_tabular = {}
     fitted_hmms = {}
 
-    # Models 2 & 3: Logistic Regression and Random Forest
-    for base_name, model in get_baseline_tabular_models(SEED).items():
+
+    # Models 2 & 3: Tuned Logistic Regression and Random Forest
+    tuning_functions = {
+        "logistic_regression": tune_logistic_regression,
+        "random_forest": tune_random_forest,
+    }
+    for base_name, tune_function in tuning_functions.items():
         if base_name not in selected:
             continue
         model_name = f"{base_name}_h{args.horizon}"
-        print(f"\nTraining {model_name}...")
-        start = time.perf_counter()
-        model.fit(X_train, y_train)
-        print(f"  Finished in {round(time.perf_counter() - start, 2)}s")
-
-        val_pred = model.predict(X_val)
-        results.append({"model": model_name, **compute_metrics(y_val, val_pred)})
-        fitted_tabular[model_name] = model
+        print(f"\nTuning {model_name}...")
+        best_model, best_params, tuning_df = tune_function(
+            X_train, y_train, X_val, y_val
+        )
+        val_pred = best_model.predict(X_val)
+        metrics = compute_metrics(y_val, val_pred)
+        results.append({
+            "model": model_name,
+            **metrics
+        })
+        fitted_tabular[model_name] = best_model
         plot_confusion_matrix(
-            y_val, val_pred, f"{base_name.replace('_', ' ').title()} (h={args.horizon})",
+            y_val,
+            val_pred,
+            f"{base_name.replace('_', ' ').title()} (h={args.horizon})",
             FIGURES_DIR / f"cm_{model_name}.png",
         )
-        joblib.dump(
-            {"model": model, "features": features, "horizon": args.horizon, "name": model_name},
-            MODELS_DIR / f"{model_name}.joblib",
+        # Save tuning experiment results
+        tuning_df.to_csv(
+            REPORTS_DIR / f"models_b_{base_name}_tuning_h{args.horizon}.csv",
+            index=False
         )
+        # Save selected parameters
+        config = {
+            "name": model_name,
+            "horizon": args.horizon,
+            "best_params": best_params,
+            "validation_macro_f1": metrics["macro_f1"]
+        }
+        with open(
+            MODELS_DIR / f"{model_name}_config.json", "w"
+        ) as f:
+            json.dump(config, f, indent=2)
+        # Save the trained model
+        joblib.dump(
+            {
+                "model": best_model,
+                "features": features,
+                "horizon": args.horizon,
+                "name": model_name,
+                "params": best_params
+            },
+            MODELS_DIR / f"{model_name}.joblib"
+        )
+        print(
+            f"Best {model_name}: {best_params} | "
+            f"Validation Macro F1: {metrics['macro_f1']:.4f}"
+        )
+
 
     # Model 4: Tuned Gradient Boosting
     if "gb_tuned" in selected:
