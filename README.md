@@ -2,7 +2,9 @@
 
 Group 16, 61.501 Production-Ready Machine Learning (SUTD, 2026).
 
-Forecasts the U.S. Drought Monitor (USDM) drought class of a county 1–2 weeks ahead from weather, soil and past drought data, using traditional machine learning only (no deep learning).
+Forecasts the U.S. Drought Monitor (USDM) drought class of a county 1 and 4 weeks ahead (the shared pipeline also runs 2 and 8 weeks) from weather, soil and past drought data, using traditional machine learning only (no deep learning).
+
+The full project report is in [`report/report.pdf`](report/report.pdf).
 
 ## Setup
 
@@ -25,6 +27,13 @@ Dataset: [Predict Droughts using Weather & Soil Data](https://www.kaggle.com/dat
 python -m kaggle datasets download -d cdminix/us-drought-meteorological-data -p data/raw --unzip
 ```
 
+3. Crop yields (used only for the yield check in the evaluation, never as model input). The file `data/raw/nass/crop_yields.csv` (corn and soybean yields per county, 2000–2020, from USDA NASS Quick Stats) is included in the repository. To download it again, get a free key at https://quickstats.nass.usda.gov/api and run:
+
+```bash
+export NASS_API_KEY=your-key        # PowerShell: $env:NASS_API_KEY = "your-key"
+python -m src.download_nass
+```
+
 Expected layout:
 
 ```
@@ -32,8 +41,13 @@ data/raw/
 ├── soil_data.csv
 ├── train_timeseries/train_timeseries.csv        # 2000–2016
 ├── validation_timeseries/validation_timeseries.csv  # 2017–2018
-└── test_timeseries/test_timeseries.csv          # 2019–2020
+├── test_timeseries/test_timeseries.csv          # 2019–2020
+└── nass/crop_yields.csv                         # crop yields (in the repo)
 ```
+
+## Exploratory data analysis
+
+`notebooks/01_eda.ipynb` explores the weekly data (class balance, drought over time, map, transition matrix, seasonality, weather and soil correlations). Start Jupyter from the project root (`python -m notebook`) and run all cells. It uses 300 random counties (seed 42) and saves every figure to `reports/figures/eda_*.png`, so the EDA figures in the report can be recreated.
 
 ## Run the pipeline
 
@@ -55,7 +69,7 @@ python -m src.model_b --max-counties 300 --horizon 1
 python -m src.model_b --max-counties 300 --horizon 4 --evaluate-test
 ```
 
-Saves `gb_tuned_h<h>`, `unsupervised_hmm_h<h>`, `supervised_hmm_h<h>`, `logistic_regression<h>` and `random_forest<h>`to `models/`, and results to `reports/models_b_*.csv`.
+Saves `gb_tuned_h<h>`, `unsupervised_hmm_h<h>`, `supervised_hmm_h<h>`, `logistic_regression_h<h>` and `random_forest_h<h>` to `models/`, and results to `reports/models_b_*.csv`.
 
 ### Shared evaluation
 
@@ -78,7 +92,7 @@ All randomness uses seed 42 (`--seed` to change).
 
 ## Prediction API
 
-api/app.py serves a saved model with FastAPI. It needs a trained model in models/, so run `python -m src.train` first. By default it loads models/best_model_h1.joblib. Set the MODEL_PATH environment variable to use another file, for example the 2-week model.
+api/app.py serves a saved model with FastAPI. By default it loads `models/best_model_h1.joblib`, which is not in the repository; create it with `python -m src.train --max-counties 300 --horizon 1`. Some trained models from `src/model_b.py` are included in `models/`. Set the MODEL_PATH environment variable to use another file, for example the 2-week model.
 
 The API has its own requirements file with pinned versions, because saved scikit-learn models depend on the library version.
 
@@ -109,7 +123,7 @@ Every request is logged with its latency, which is also returned in the X-Proces
 
 ## Docker
 
-The model file is not part of the image (models/ is in .gitignore). It is mounted when the container starts. Docker Desktop must be installed and running. From the project root:
+The model file is not part of the image. It is mounted from `models/` when the container starts, so a new model can be served without rebuilding the image. Docker Desktop must be installed and running. From the project root:
 
 ```bash
 docker build -f api/Dockerfile -t drought-api .
@@ -166,3 +180,7 @@ docs/
 ├── pipeline.svg       # editable source of the diagram
 └── make_pipeline.py   # regenerates the diagram
 ```
+
+## Team
+
+Group 16: Louise Guren, Alexander Gombor, Clara Gomer, Linéa Lejerkrans and Joonas Sinerkari. Each member's contribution is listed in the report (section *Group Members and Contributions*).
