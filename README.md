@@ -4,7 +4,7 @@ Group 16, 61.501 Production-Ready Machine Learning (SUTD, 2026).
 
 Forecasts the U.S. Drought Monitor (USDM) drought class of a county 1 and 4 weeks ahead (the shared pipeline also runs 2 and 8 weeks) from weather, soil and past drought data, using traditional machine learning only (no deep learning).
 
-The full project report is in [`report/report.pdf`](report/report.pdf).
+The full project report is in [`report/ML_Group16_PredictingAgriculturalDroughtRisk.pdf`](report/ML_Group16_PredictingAgriculturalDroughtRisk.pdf), and the presentation slides are in [`report/ML_Group16_Presentation.pptx`](report/ML_Group16_Presentation.pptx).
 
 ## Setup
 
